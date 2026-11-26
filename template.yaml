@@ -1,0 +1,81 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  VIVA College Cloud Security IR & Automated Alerting Stack
+  Provisions an SNS Alert Topic, vulnerable test S3 bucket, and automated remediation Lambda.
+
+Resources:
+  SecurityAlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: CloudSecurity-IncidentAlerts-Topic
+
+  VulnerableS3Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "viva-incident-target-${AWS::AccountId}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: false
+        BlockPublicPolicy: false
+        IgnorePublicAcls: false
+        RestrictPublicBuckets: false
+
+  RemediationLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: S3AndSGFirewallRemediationPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:PutBucketPublicAccessBlock
+                  - s3:GetBucketPublicAccessBlock
+                  - ec2:RevokeSecurityGroupIngress
+                  - ec2:DescribeSecurityGroups
+                  - sns:Publish
+                Resource: "*"
+
+  S3RemediationLambdaFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Handler: index.lambda_handler
+      Role: !GetAtt RemediationLambdaRole.Arn
+      Runtime: python3.11
+      Timeout: 60
+      Code:
+        ZipFile: |
+          import boto3
+          import os
+
+          def lambda_handler(event, context):
+              s3 = boto3.client('s3')
+              bucket_name = event.get('detail', {}).get('requestParameters', {}).get('bucketName', 'viva-incident-target')
+              
+              # Automated Containment: Enforce Public Access Block
+              s3.put_public_access_block(
+                  Bucket=bucket_name,
+                  PublicAccessBlockConfiguration={
+                      'BlockPublicAcls': True,
+                      'IgnorePublicAcls': True,
+                      'BlockPublicPolicy': True,
+                      'RestrictPublicBuckets': True
+                  }
+              )
+              print(f"Successfully remediated public exposure on bucket: {bucket_name}")
+              return {"status": "Remediated", "bucket": bucket_name}
+
+Outputs:
+  AlertTopicArn:
+    Description: SNS Topic ARN for Incident Alerts
+    Value: !Ref SecurityAlertTopic
+  VulnerableBucketName:
+    Description: Target S3 Bucket for Simulation
+    Value: !Ref VulnerableS3Bucket
